@@ -3,7 +3,9 @@
  * shipped next to libpmhwdec), one helper process per decoder; this file only talks cedar_ipc.h to it. Pictures come
  * back as dma-buf fds, mapped here once per buffer (the helper flushes the CPU caches before it hands one over).
  * A helper that dies or does not answer within CD_TIMEOUT_MS ends the decoder with PMHWDEC_UNSUPPORTED, so the caller
- * goes on in software. PMHWDEC_CEDARD=<path> picks another helper binary. */
+ * goes on in software. One that does not answer is stuck in the kernel (TrimUI Brick, muOS 4.9: uninterruptible on
+ * /dev/cedar_dev until a reboot, and every later helper with it): it is killed and left behind rather than waited
+ * for, and the engine is not offered again in this process. PMHWDEC_CEDARD=<path> picks another helper binary. */
 #define _GNU_SOURCE                     /* dladdr */
 #include <dlfcn.h>
 #include <errno.h>
@@ -24,7 +26,10 @@
 extern char **environ;
 
 #define CD_TIMEOUT_MS 3000
+#define EXIT_WAIT_MS 1000       /* a helper told to go (socket closed) or killed: how long its exit is waited for */
 #define MAPS 40
+
+static int engine_stuck;        /* a helper did not answer: no more helpers in this process */
 
 typedef struct Map { dev_t dev; ino_t ino; int fd, refs; uint8_t *p; size_t len; } Map;
 
@@ -54,14 +59,28 @@ static int helper_path(char *out, size_t n)
     return -1;
 }
 
-static void stop(CC *c)
+/* 1 = the helper is gone (reaped), 0 = still there after ms */
+static int reaped(pid_t pid, int ms)
+{
+    int st;
+    for (int i = 0;; i++) {
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR)) return 1;
+        if (i * 10 >= ms) return 0;
+        usleep(10000);
+    }
+}
+
+/* ends the helper: on EOF it exits by itself; a stuck one (or one that does not exit in time) is killed. Never waits
+   without a limit: a helper in uninterruptible sleep does not die from SIGKILL, and waitpid() on it would hang the
+   caller's thread (a game's video thread: the game sat on a white screen). Such a helper is left behind. */
+static void stop(CC *c, int stuck)
 {
     if (c->sock >= 0) close(c->sock);
     c->sock = -1;
-    if (c->pid > 0) {
-        int st;
-        for (int i = 0; i < 100 && waitpid(c->pid, &st, WNOHANG) == 0; i++) usleep(10000);
-        if (waitpid(c->pid, &st, WNOHANG) == 0) { kill(c->pid, SIGKILL); waitpid(c->pid, &st, 0); }
+    if (c->pid > 0 && (stuck || !reaped(c->pid, EXIT_WAIT_MS))) {
+        kill(c->pid, SIGKILL);
+        if (!reaped(c->pid, EXIT_WAIT_MS)) ERR("cedar: pmhwdec-cedard (pid %d) is stuck in the kernel; left behind", (int)c->pid);
     }
     c->pid = 0;
     c->dead = 1;
@@ -112,6 +131,7 @@ static int write_all(int fd, const void *a, size_t na, const void *b, size_t nb)
 /* one request, its reply (and the fd that may ride along); -1 = the helper is gone (and is stopped) */
 static int call(CC *c, CdReq *q, const void *payload, int want_reply, CdRep *rep, int *fd_out)
 {
+    int stuck = 0;
     if (fd_out) *fd_out = -1;
     if (c->dead) return -1;
     q->version = CD_VERSION;
@@ -123,7 +143,12 @@ static int call(CC *c, CdReq *q, const void *payload, int want_reply, CdRep *rep
         struct pollfd pf = { .fd = c->sock, .events = POLLIN };
         int pr = poll(&pf, 1, CD_TIMEOUT_MS);
         if (pr < 0 && errno == EINTR) continue;
-        if (pr != 1) { ERR("cedar: pmhwdec-cedard did not answer in %d ms", CD_TIMEOUT_MS); goto dead; }
+        if (pr != 1) {
+            ERR("cedar: pmhwdec-cedard did not answer in %d ms; the engine is not used again in this process", CD_TIMEOUT_MS);
+            stuck = 1;
+            __atomic_store_n(&engine_stuck, 1, __ATOMIC_RELAXED);
+            goto dead;
+        }
         struct iovec iov = { b + got, sizeof *rep - got };
         union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } u;
         struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b };
@@ -142,7 +167,7 @@ static int call(CC *c, CdReq *q, const void *payload, int want_reply, CdRep *rep
 dead:
     ERR("cedar: lost pmhwdec-cedard: this stream goes to software");
     if (fd_out && *fd_out >= 0) { close(*fd_out); *fd_out = -1; }
-    stop(c);
+    stop(c, stuck);
     return -1;
 }
 
@@ -152,6 +177,7 @@ static int cc_query(PmhwdecCodec codec, PmhwdecCaps *caps)
     static int done[PMHWDEC_CODEC_COUNT], ok[PMHWDEC_CODEC_COUNT];
     static PmhwdecCaps cached[PMHWDEC_CODEC_COUNT];
     if (codec != PMHWDEC_CODEC_H264 && codec != PMHWDEC_CODEC_HEVC && codec != PMHWDEC_CODEC_VP8) return -1;
+    if (__atomic_load_n(&engine_stuck, __ATOMIC_RELAXED)) return -1;
     if (!done[codec]) {
         done[codec] = 1;
         CC c = { 0 };
@@ -162,7 +188,7 @@ static int cc_query(PmhwdecCodec codec, PmhwdecCaps *caps)
                 ok[codec] = 1;
                 cached[codec] = (PmhwdecCaps){ r.max_width, r.max_height, r.max_bit_depth, "cedar" };
             }
-            stop(&c);
+            stop(&c, 0);
         }
     }
     if (!ok[codec]) return -1;
@@ -172,6 +198,7 @@ static int cc_query(PmhwdecCodec codec, PmhwdecCaps *caps)
 
 static void *cc_open(PmhwdecCodec codec, int width, int height)
 {
+    if (__atomic_load_n(&engine_stuck, __ATOMIC_RELAXED)) return NULL;
     CC *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     for (int i = 0; i < MAPS; i++) c->map[i].fd = -1;
@@ -179,7 +206,7 @@ static void *cc_open(PmhwdecCodec codec, int width, int height)
     CdReq q = { .op = CD_OPEN, .codec = codec, .width = width, .height = height,
                 .max_depth = pmhwdec_selftest_depth_allowed("cedar", codec, 10) ? 10 : 8 };
     CdRep r;
-    if (call(c, &q, NULL, 1, &r, NULL) || r.status) { stop(c); free(c); return NULL; }
+    if (call(c, &q, NULL, 1, &r, NULL) || r.status) { stop(c, 0); free(c); return NULL; }
     return c;
 }
 
@@ -280,7 +307,7 @@ static void cc_close(void *ctx)
 {
     CC *c = ctx;
     if (!c) return;
-    stop(c);                                           /* the helper exits on EOF, freeing the engine */
+    stop(c, 0);                                        /* the helper exits on EOF, freeing the engine */
     for (int i = 0; i < MAPS; i++) unmap(&c->map[i]);
     free(c);
 }
