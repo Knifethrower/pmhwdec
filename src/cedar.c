@@ -2,7 +2,7 @@
 /* "cedar": Allwinner video engine on vendor 4.9 kernels (/dev/cedar_dev), without any Allwinner userspace code.
  *
  * Decode programming ported to userspace from mainline Linux Cedrus (drivers/staging/media/sunxi/cedrus:
- * cedrus_h264.c, cedrus_h265.c, cedrus_vp8.c, GPL-2.0-or-later; Copyright 2013 Jens Kuske, 2018 Paul Kocialkowski /
+ * cedrus_h264.c, cedrus_h265.c, cedrus_vp8.c, cedrus_mpeg2.c, GPL-2.0-or-later; Copyright 2013 Jens Kuske, 2018 Paul Kocialkowski /
  * Bootlin, 2019 Jernej Skrabec).
  * Register offsets and fields: ve_regs.h (hardware facts, generated and checked by tools/gen_ve_regs.py and
  * tools/check_ve_regs.sh). Device interface of the vendor driver (drivers/media/cedar-ve/cedar_ve.c): ioctl numbers,
@@ -203,7 +203,8 @@ static void dev_put(void)
 /* ---------------- capabilities ---------------- */
 static int cedar_query(PmhwdecCodec codec, PmhwdecCaps *caps)
 {
-    if (codec != PMHWDEC_CODEC_H264 && codec != PMHWDEC_CODEC_HEVC && codec != PMHWDEC_CODEC_VP8) return -1;
+    if (codec != PMHWDEC_CODEC_H264 && codec != PMHWDEC_CODEC_HEVC && codec != PMHWDEC_CODEC_VP8 &&
+        codec != PMHWDEC_CODEC_MPEG2) return -1;
     if (access("/dev/cedar_dev", R_OK | W_OK) || access("/dev/ion", R_OK | W_OK)) return -1;
     if (!ip_version) { if (dev_get()) return -1; dev_put(); }
     /* Cedrus H6 family limits; the VE generation check: 0xf0 reads 0 and the IP sits in 0xe0 on these chips */
@@ -259,6 +260,8 @@ static int cedar_configure(void *hw, const Geom *g)
         if (pinfo < 130 * 1024) pinfo = 130 * 1024;
         if (buf_alloc(&c->pinfo, pinfo) || buf_alloc(&c->neigh, H264_NEIGHBOR_INFO_SIZE)) goto fail;
         if (g->width > 2048 && (buf_alloc(&c->deblk, ALIGN(g->width, 32) * 12) || buf_alloc(&c->intra, ALIGN(g->width, 64) * 5 * 2))) goto fail;
+    } else if (g->codec == PMHWDEC_CODEC_MPEG2) {
+        /* no side buffers */
     } else if (g->codec == PMHWDEC_CODEC_VP8) {
         if (buf_alloc(&c->probs, VP8_ENTROPY_PROBS_SIZE)) goto fail;
         memset(c->probs.cpu, 0, VP8_ENTROPY_PROBS_SIZE);
@@ -315,13 +318,14 @@ static int skip_bits(unsigned trigger, unsigned status, unsigned busy, unsigned 
 }
 
 /* runs the engine; 0 ok, 1 decoded with errors, -1 hung (engine reset) */
-static int run(unsigned trigger, uint32_t go, unsigned status, uint32_t ok_bit, uint32_t err_bits, unsigned ctrl, uint32_t irq_mask)
+static int run(unsigned trigger, uint32_t go, unsigned status, uint32_t ok_bit, uint32_t err_bits, unsigned ctrl, uint32_t irq_mask,
+               uint32_t ctrl_irqs)
 {
     wr(trigger, go);
     int irq = ioctl(ve_fd, IOCTL_WAIT_VE_DE, 2);
     uint32_t st = rd(status);
     wr(status, irq_mask);
-    wr(ctrl, rd(ctrl) & ~irq_mask);
+    wr(ctrl, rd(ctrl) & ~ctrl_irqs);
     if (irq != 1) {
         ERR("cedar: engine timed out (status 0x%08x), resetting", st);
         ioctl(ve_fd, IOCTL_RESET_VE, 0);
@@ -420,7 +424,7 @@ static int cedar_h264_slice(void *hw, const H264Job *j)
     wr(VE_H264_STATUS, rd(VE_H264_STATUS));
     wr(VE_H264_CTRL, VE_H264_CTRL_SLICE_DECODE_INT | VE_H264_CTRL_DECODE_ERR_INT | VE_H264_CTRL_VLD_DATA_REQ_INT);
     int r = run(VE_H264_TRIGGER_TYPE, VE_H264_TRIGGER_TYPE_AVC_SLICE_DECODE, VE_H264_STATUS, VE_H264_STATUS_SLICE_DECODE_INT,
-                VE_H264_STATUS_DECODE_ERR_INT | VE_H264_STATUS_VLD_DATA_REQ_INT, VE_H264_CTRL, VE_H264_STATUS_INT_MASK);
+                VE_H264_STATUS_DECODE_ERR_INT | VE_H264_STATUS_VLD_DATA_REQ_INT, VE_H264_CTRL, VE_H264_STATUS_INT_MASK, VE_H264_STATUS_INT_MASK);
     pthread_mutex_unlock(&dev_lock);
     return r;
 }
@@ -584,7 +588,7 @@ static int cedar_hevc_slice(void *hw, const HevcJob *j)
     wr(VE_DEC_H265_STATUS, VE_DEC_H265_STATUS_CHECK_MASK);
     wr(VE_DEC_H265_CTRL, VE_DEC_H265_CTRL_IRQ_MASK);
     int r = run(VE_DEC_H265_TRIGGER, VE_DEC_H265_TRIGGER_DEC_SLICE, VE_DEC_H265_STATUS, VE_DEC_H265_STATUS_SUCCESS,
-                VE_DEC_H265_STATUS_CHECK_ERROR, VE_DEC_H265_CTRL, VE_DEC_H265_CTRL_IRQ_MASK);
+                VE_DEC_H265_STATUS_CHECK_ERROR, VE_DEC_H265_CTRL, VE_DEC_H265_CTRL_IRQ_MASK, VE_DEC_H265_CTRL_IRQ_MASK);
     pthread_mutex_unlock(&dev_lock);
     return r;
 }
@@ -746,7 +750,57 @@ static int cedar_vp8_frame(void *hw, const Vp8Job *j)
         c->vp8_last_sharpness = h->sharpness;
     }
     int r = run(VE_H264_TRIGGER_TYPE, VE_H264_TRIGGER_TYPE_VP8_SLICE_DECODE, VE_H264_STATUS, VE_H264_STATUS_SLICE_DECODE_INT,
-                VE_H264_STATUS_DECODE_ERR_INT | VE_H264_STATUS_VLD_DATA_REQ_INT, VE_H264_CTRL, VE_H264_STATUS_INT_MASK);
+                VE_H264_STATUS_DECODE_ERR_INT | VE_H264_STATUS_VLD_DATA_REQ_INT, VE_H264_CTRL, VE_H264_STATUS_INT_MASK, VE_H264_STATUS_INT_MASK);
+    pthread_mutex_unlock(&dev_lock);
+    return r;
+}
+
+/* ---------------- MPEG-2 (cedrus_mpeg2.c) ---------------- */
+static int cedar_mpeg2_picture(void *hw, const Mpeg2Job *j)
+{
+    Cedar *c = hw;
+    const Mpeg2Seq *q = &j->h->seq;
+    const Mpeg2Pic *p = &j->h->pic;
+    if (ensure_bs(c, j->len)) return -1;
+    memcpy(c->bs.cpu, j->data, j->len);
+    __sync_synchronize();
+    pthread_mutex_lock(&dev_lock);
+    output_format(c, VE_MODE_DEC_MPEG);
+    for (int i = 0; i < 64; i++) wr(VE_DEC_MPEG_IQMINPUT, VE_DEC_MPEG_IQMINPUT_WEIGHT(i, j->h->intra[i]) | VE_DEC_MPEG_IQMINPUT_FLAG_INTRA);
+    for (int i = 0; i < 64; i++) wr(VE_DEC_MPEG_IQMINPUT, VE_DEC_MPEG_IQMINPUT_WEIGHT(i, j->h->non_intra[i]) | VE_DEC_MPEG_IQMINPUT_FLAG_NON_INTRA);
+    /* top_first, not the header's top_field_first: the engine tells a frame's second field from its first by it */
+    wr(VE_DEC_MPEG_MP12HDR, VE_DEC_MPEG_MP12HDR_SLICE_TYPE(p->type) |
+       VE_DEC_MPEG_MP12HDR_F_CODE(0, 0, p->f_code[0][0]) | VE_DEC_MPEG_MP12HDR_F_CODE(0, 1, p->f_code[0][1]) |
+       VE_DEC_MPEG_MP12HDR_F_CODE(1, 0, p->f_code[1][0]) | VE_DEC_MPEG_MP12HDR_F_CODE(1, 1, p->f_code[1][1]) |
+       VE_DEC_MPEG_MP12HDR_INTRA_DC_PRECISION(p->dc_precision) |
+       VE_DEC_MPEG_MP12HDR_INTRA_PICTURE_STRUCTURE(p->structure) |
+       VE_DEC_MPEG_MP12HDR_TOP_FIELD_FIRST(p->top_first) |
+       VE_DEC_MPEG_MP12HDR_FRAME_PRED_FRAME_DCT(p->frame_pred_dct) |
+       VE_DEC_MPEG_MP12HDR_CONCEALMENT_MOTION_VECTORS(p->concealment_mv) |
+       VE_DEC_MPEG_MP12HDR_Q_SCALE_TYPE(p->q_scale_type) |
+       VE_DEC_MPEG_MP12HDR_INTRA_VLC_FORMAT(p->intra_vlc) |
+       VE_DEC_MPEG_MP12HDR_ALTERNATE_SCAN(p->alt_scan));
+    int rows = p->structure == MPEG2_FRAME ? c->g.height : c->g.height / 2;     /* a field has half the frame's rows */
+    wr(VE_DEC_MPEG_PICCODEDSIZE, VE_DEC_MPEG_PICCODEDSIZE_WIDTH(q->width) | VE_DEC_MPEG_PICCODEDSIZE_HEIGHT(rows));
+    wr(VE_DEC_MPEG_PICBOUNDSIZE, VE_DEC_MPEG_PICBOUNDSIZE_WIDTH(c->g.width) | VE_DEC_MPEG_PICBOUNDSIZE_HEIGHT(rows));
+    wr(VE_DEC_MPEG_FWD_REF_LUMA_ADDR, c->pic[j->fwd].luma);
+    wr(VE_DEC_MPEG_FWD_REF_CHROMA_ADDR, c->pic[j->fwd].chroma);
+    wr(VE_DEC_MPEG_BWD_REF_LUMA_ADDR, c->pic[j->bwd].luma);
+    wr(VE_DEC_MPEG_BWD_REF_CHROMA_ADDR, c->pic[j->bwd].chroma);
+    wr(VE_DEC_MPEG_REC_LUMA, c->pic[j->cur].luma);
+    wr(VE_DEC_MPEG_REC_CHROMA, c->pic[j->cur].chroma);
+    wr(VE_DEC_MPEG_VLD_OFFSET, 0);
+    wr(VE_DEC_MPEG_VLD_LEN, j->len * 8);
+    wr(VE_DEC_MPEG_VLD_ADDR, VE_DEC_MPEG_VLD_ADDR_BASE(c->bs.ve) | VE_DEC_MPEG_VLD_ADDR_VALID_PIC_DATA |
+       VE_DEC_MPEG_VLD_ADDR_LAST_PIC_DATA | VE_DEC_MPEG_VLD_ADDR_FIRST_PIC_DATA);
+    wr(VE_DEC_MPEG_VLD_END_ADDR, c->bs.ve + j->len);
+    wr(VE_DEC_MPEG_MBADDR, 0);
+    wr(VE_DEC_MPEG_ERROR, 0);
+    wr(VE_DEC_MPEG_CRTMBADDR, 0);
+    wr(VE_DEC_MPEG_CTRL, VE_DEC_MPEG_CTRL_IRQ_MASK | VE_DEC_MPEG_CTRL_MC_NO_WRITEBACK | VE_DEC_MPEG_CTRL_MC_CACHE_EN);
+    int r = run(VE_DEC_MPEG_TRIGGER, VE_DEC_MPEG_TRIGGER_HW_MPEG_VLD | VE_DEC_MPEG_TRIGGER_MPEG2 | VE_DEC_MPEG_TRIGGER_MB_BOUNDARY,
+                VE_DEC_MPEG_STATUS, VE_DEC_MPEG_STATUS_SUCCESS, VE_DEC_MPEG_STATUS_CHECK_ERROR, VE_DEC_MPEG_CTRL,
+                VE_DEC_MPEG_STATUS_CHECK_MASK, VE_DEC_MPEG_CTRL_IRQ_MASK);
     pthread_mutex_unlock(&dev_lock);
     return r;
 }
@@ -790,4 +844,5 @@ static void cedar_close(void *hw)
 
 const HwOps pmhwdec_cedar_ops = {
     "cedar", cedar_query, cedar_open, cedar_configure, cedar_h264_slice, cedar_hevc_slice, cedar_export, cedar_close, NULL, cedar_vp8_frame,
+    cedar_mpeg2_picture,
 };

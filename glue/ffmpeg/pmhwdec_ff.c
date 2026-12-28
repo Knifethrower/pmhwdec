@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
- * h264_pmhwdec / hevc_pmhwdec: hardware decoders through libpmhwdec (Allwinner video engine, Rockchip MPP, V4L2 stateless).
+ * h264_pmhwdec / hevc_pmhwdec / mpeg2_pmhwdec: hardware decoders through libpmhwdec (Allwinner video engine, Rockchip MPP, V4L2 stateless).
  * libpmhwdec.so is loaded at run time; without it, without hardware for the stream, or for streams the chip cannot
  * do (10-bit on 8-bit chips), init fails and the player falls back to the software decoder. Output is NV12.
  * A stream the container did not describe fully (mpv opens decoders without the profile) and that turns out too much
@@ -97,10 +97,15 @@ static int stream_fits(AVCodecContext *avctx, const PmhwdecCaps *caps)
     return 1;
 }
 
+static PmhwdecCodec codec_of(enum AVCodecID id)
+{
+    return id == AV_CODEC_ID_HEVC ? PMHWDEC_CODEC_HEVC : id == AV_CODEC_ID_MPEG2VIDEO ? PMHWDEC_CODEC_MPEG2 : PMHWDEC_CODEC_H264;
+}
+
 static av_cold int pmhwdec_ff_init(AVCodecContext *avctx)
 {
     PmhwdecContext *s = avctx->priv_data;
-    PmhwdecCodec codec = avctx->codec_id == AV_CODEC_ID_HEVC ? PMHWDEC_CODEC_HEVC : PMHWDEC_CODEC_H264;
+    PmhwdecCodec codec = codec_of(avctx->codec_id);
     PmhwdecCaps caps;
     const char *env = getenv("PM_HWDEC");
     int ret;
@@ -151,6 +156,8 @@ static int output(AVCodecContext *avctx, AVFrame *frame, PmhwdecPicture *pic)
                         pic->stride[1], (pic->width + 1) & ~1, (pic->height + 1) / 2);
     frame->pts = pic->pts;
     frame->pkt_dts = AV_NOPTS_VALUE;
+    if (pic->interlaced)
+        frame->flags |= AV_FRAME_FLAG_INTERLACED | (pic->interlaced == 1 ? AV_FRAME_FLAG_TOP_FIELD_FIRST : 0);
     if (pic->corrupt)
         frame->flags |= AV_FRAME_FLAG_CORRUPT;
 out:
@@ -162,7 +169,8 @@ out:
  * parameter sets in band: the bitstream filter already ran, so no extradata) */
 static int start_software(AVCodecContext *avctx, PmhwdecContext *s)
 {
-    const AVCodec *c = avcodec_find_decoder_by_name(avctx->codec_id == AV_CODEC_ID_HEVC ? "hevc" : "h264");
+    const AVCodec *c = avcodec_find_decoder_by_name(avctx->codec_id == AV_CODEC_ID_HEVC ? "hevc" :
+                                                     avctx->codec_id == AV_CODEC_ID_MPEG2VIDEO ? "mpeg2video" : "h264");
     int ret;
     if (!c || !(s->sw = avcodec_alloc_context3(c)))
         return AVERROR(ENOSYS);
@@ -294,3 +302,4 @@ const FFCodec ff_##short_name##_pmhwdec_decoder = {                             
 
 PMHWDEC_DECODER(h264, "H.264", AV_CODEC_ID_H264, "h264_mp4toannexb")
 PMHWDEC_DECODER(hevc, "HEVC", AV_CODEC_ID_HEVC, "hevc_mp4toannexb")
+PMHWDEC_DECODER(mpeg2, "MPEG-2", AV_CODEC_ID_MPEG2VIDEO, "dump_extra")

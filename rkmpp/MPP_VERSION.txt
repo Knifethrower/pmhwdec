@@ -3,3 +3,4 @@ patched: osal/mpp_soc.c read_soc_name() keeps plain rockchip,rkNNNN compatibles 
 patched: mpp/soc.cmake takes MPP_HW_LIST (pmhwdec rkmpp/patch_hw_list.py)
 patched: encoder framework out of the CMake lists, mpp/codec/pmhwdec_noenc.c stubs (pmhwdec rkmpp/patch_no_enc.py)
 patched: osal/inc/mpp_debug.h takes PMHWDEC_NO_DBG_LOG (pmhwdec rkmpp/patch_no_dbg_log.py)
+patched: mpp/codec/dec/m2v/m2vd_parser.c reads top_field_first in field pictures (pmhwdec rkmpp/patch_m2v_fields.py)

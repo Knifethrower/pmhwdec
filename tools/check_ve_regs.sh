@@ -8,7 +8,7 @@ T=$(mktemp -d)
 if [ -n "${1:-}" ]; then REF=$(readlink -f "$1"); else
     REF=$T/cedrus_regs.h
     curl -sSfL https://raw.githubusercontent.com/torvalds/linux/master/drivers/staging/media/sunxi/cedrus/cedrus_regs.h -o "$REF"
-    sed -i '1a #define BIT(n) (1u << (n))\n#define GENMASK(h, l) (((~0UL) << (l)) \& (~0UL >> (63 - (h))))' "$REF"
+    sed -i '1a #include <stdint.h>\ntypedef uint32_t u32;\n#define BIT(n) (1u << (n))\n#define GENMASK(h, l) (((~0UL) << (l)) \& (~0UL >> (63 - (h))))' "$REF"
 fi
 SYSROOT=${SYSROOT:-$HOME/chroot-bullseye}
 CC="clang --target=aarch64-linux-gnu --sysroot=$SYSROOT -mcpu=cortex-a53 -O2 -fPIC -I$HERE/src/uapi -I$HERE/include -I$HERE/src"

@@ -29,7 +29,8 @@ extern "C" {
 
 #define PMHWDEC_VERSION 1
 
-typedef enum { PMHWDEC_CODEC_H264 = 0, PMHWDEC_CODEC_HEVC = 1, PMHWDEC_CODEC_VP9 = 2, PMHWDEC_CODEC_VP8 = 3, PMHWDEC_CODEC_COUNT } PmhwdecCodec;
+typedef enum { PMHWDEC_CODEC_H264 = 0, PMHWDEC_CODEC_HEVC = 1, PMHWDEC_CODEC_VP9 = 2, PMHWDEC_CODEC_VP8 = 3, PMHWDEC_CODEC_MPEG2 = 4,
+               PMHWDEC_CODEC_COUNT } PmhwdecCodec;
 
 /* what the best backend on this device can do for one codec */
 typedef struct PmhwdecCaps {
@@ -43,8 +44,8 @@ enum {
     PMHWDEC_OK = 0,
     PMHWDEC_AGAIN = 1,              /* pmhwdec_send: no free picture buffer: get/put pictures, then send the same data again */
     PMHWDEC_ERROR = -1,             /* this access unit was dropped; the decoder goes on with the next one */
-    PMHWDEC_UNSUPPORTED = -2,       /* this stream can't be decoded here (e.g. 10-bit on an 8-bit chip, interlaced,
-                                  * scaling lists): switch to software decoding for it */
+    PMHWDEC_UNSUPPORTED = -2,       /* this stream can't be decoded here (e.g. 10-bit on an 8-bit chip, interlaced
+                                  * H.264, scaling lists, MPEG-1): switch to software decoding for it */
 };
 
 typedef enum { PMHWDEC_FMT_NV12 = 1 } PmhwdecFormat;
@@ -60,6 +61,7 @@ typedef struct PmhwdecPicture {
     /* zero-copy: dmabuf holding the whole picture, or -1. Valid until pmhwdec_put(); do not close it. */
     int dmabuf_fd;
     uint32_t drm_fourcc;         /* DRM_FORMAT_NV12 */
+    int interlaced;              /* MPEG-2: 0 progressive, 1 / 2 two fields woven together, top / bottom one first */
     uint64_t drm_modifier;       /* 0 = linear */
     uint32_t offset[2];          /* plane offsets inside dmabuf_fd */
     void *priv;
@@ -73,7 +75,7 @@ int pmhwdec_query(PmhwdecCodec codec, PmhwdecCaps *caps);
 /* width/height from the container (0 if unknown): only used to refuse too big streams early. NULL = no hardware. */
 PmhwdecDecoder *pmhwdec_open(PmhwdecCodec codec, int width, int height);
 /* one access unit (Annex-B, start codes included, parameter sets may come along; VP8: one frame as stored in WebM or
- * IVF); NULL/0 = end of stream */
+ * IVF; MPEG-2: one frame with the headers before it, a field-coded one whole or field by field); NULL/0 = end of stream */
 int pmhwdec_send(PmhwdecDecoder *dec, const uint8_t *data, int size, int64_t pts);
 /* 1 = picture returned (hand it back with pmhwdec_put), 0 = none ready */
 int pmhwdec_get(PmhwdecDecoder *dec, PmhwdecPicture *pic);

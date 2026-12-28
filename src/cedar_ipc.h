@@ -8,7 +8,7 @@
 #define PMHWDEC_CEDAR_IPC_H
 #include <stdint.h>
 
-#define CD_VERSION 1
+#define CD_VERSION 2
 #define CD_FD 3                  /* the helper's end of the socketpair */
 
 enum { CD_QUERY = 1, CD_OPEN, CD_SEND, CD_GET, CD_PUT, CD_FLUSH };
@@ -26,8 +26,8 @@ typedef struct CdRep {
     int32_t status;              /* QUERY/OPEN: 0 or -1; SEND: PMHWDEC_*; GET: 1 picture, 0 none */
     int32_t max_width, max_height, max_bit_depth;      /* QUERY */
     /* GET: the picture; its dma-buf comes as the message's SCM_RIGHTS fd */
-    int32_t width, height, left, top, stride0, stride1, corrupt;
-    uint32_t offset0, offset1, fourcc, token, gen;     /* gen: bumps when the helper reallocated its buffers */
+    int32_t width, height, left, top, stride0, stride1, corrupt, interlaced;
+    uint32_t offset0, offset1, fourcc, token, gen, pad; /* gen: bumps when the helper reallocated its buffers */
     uint64_t modifier;
     int64_t pts;
 } CdRep;
@@ -36,6 +36,6 @@ typedef struct CdRep {
  * vendor video driver and ION then see a native caller, no 32-bit ioctl translation) */
 #include <stddef.h>
 _Static_assert(sizeof(CdReq) == 40 && offsetof(CdReq, pts) == 24 && offsetof(CdReq, len) == 32, "CdReq layout");
-_Static_assert(sizeof(CdRep) == 80 && offsetof(CdRep, modifier) == 64 && offsetof(CdRep, pts) == 72, "CdRep layout");
+_Static_assert(sizeof(CdRep) == 88 && offsetof(CdRep, modifier) == 72 && offsetof(CdRep, pts) == 80, "CdRep layout");
 
 #endif

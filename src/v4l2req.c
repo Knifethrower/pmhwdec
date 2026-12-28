@@ -82,11 +82,21 @@ static int find_media(int vfd, const char *video, char *out, size_t n)
 
 /* first decoder that takes this codec's slice format: frame-based with Annex-B start codes, or slice-based (with or
  * without start codes) */
+static uint32_t pixfmt(PmhwdecCodec c)
+{
+    return c == PMHWDEC_CODEC_VP8 ? V4L2_PIX_FMT_VP8_FRAME : c == PMHWDEC_CODEC_MPEG2 ? V4L2_PIX_FMT_MPEG2_SLICE :
+           c == PMHWDEC_CODEC_HEVC ? V4L2_PIX_FMT_HEVC_SLICE : V4L2_PIX_FMT_H264_SLICE;
+}
+
+/* a whole picture per request, no decode mode or start code to choose */
+static int whole_picture(PmhwdecCodec c) { return c == PMHWDEC_CODEC_VP8 || c == PMHWDEC_CODEC_MPEG2; }
+
 static int find_device(PmhwdecCodec codec, Dev *dev)
 {
-    if (codec != PMHWDEC_CODEC_H264 && codec != PMHWDEC_CODEC_HEVC && codec != PMHWDEC_CODEC_VP8) return -1;
-    int hevc = codec == PMHWDEC_CODEC_HEVC, vp8 = codec == PMHWDEC_CODEC_VP8;
-    uint32_t fmt = vp8 ? V4L2_PIX_FMT_VP8_FRAME : hevc ? V4L2_PIX_FMT_HEVC_SLICE : V4L2_PIX_FMT_H264_SLICE;
+    if (codec != PMHWDEC_CODEC_H264 && codec != PMHWDEC_CODEC_HEVC && codec != PMHWDEC_CODEC_VP8 &&
+        codec != PMHWDEC_CODEC_MPEG2) return -1;
+    int hevc = codec == PMHWDEC_CODEC_HEVC, whole = whole_picture(codec);
+    uint32_t fmt = pixfmt(codec);
     uint32_t sc_id = hevc ? V4L2_CID_STATELESS_HEVC_START_CODE : V4L2_CID_STATELESS_H264_START_CODE;
     uint32_t dm_id = hevc ? V4L2_CID_STATELESS_HEVC_DECODE_MODE : V4L2_CID_STATELESS_H264_DECODE_MODE;
     /* the H.264 and HEVC menus share values: SLICE_BASED 0, FRAME_BASED 1, START_CODE_NONE 0, ANNEX_B 1 */
@@ -105,8 +115,8 @@ static int find_device(PmhwdecCodec codec, Dev *dev)
                     if (f.pixelformat == fmt) ok = 1;
             }
         }
-        if (ok && vp8) {
-            dev->slice_mode = 0;                       /* a whole frame per request, no modes to choose */
+        if (ok && whole) {
+            dev->slice_mode = 0;
             dev->start_code = 0;
         } else if (ok) {
             int annexb = menu_has(fd, sc_id, V4L2_STATELESS_H264_START_CODE_ANNEX_B);
@@ -132,7 +142,7 @@ static int find_device(PmhwdecCodec codec, Dev *dev)
                 if (fs.type == V4L2_FRMSIZE_TYPE_DISCRETE) { dev->max_w = fs.discrete.width; dev->max_h = fs.discrete.height; }
                 else { dev->max_w = fs.stepwise.max_width; dev->max_h = fs.stepwise.max_height; }
             }
-            LOG("v4l2req: %s %s = %s (%s), media %s, up to %dx%d, %s, %s", vp8 ? "VP8" : hevc ? "HEVC" : "H.264", dev->video, cap.card, cap.driver, dev->media,
+            LOG("v4l2req: %s %s = %s (%s), media %s, up to %dx%d, %s, %s", codec == PMHWDEC_CODEC_VP8 ? "VP8" : codec == PMHWDEC_CODEC_MPEG2 ? "MPEG-2" : hevc ? "HEVC" : "H.264", dev->video, cap.card, cap.driver, dev->media,
                 dev->max_w, dev->max_h, dev->slice_mode ? "slice-based" : "frame-based", dev->mplane ? "multi-planar" : "single-planar");
         }
         close(fd);
@@ -188,6 +198,9 @@ typedef struct V {
     struct v4l2_ctrl_hevc_pps hpps;
     struct v4l2_ctrl_hevc_decode_params hdp;
     struct v4l2_ctrl_vp8_frame vp8;
+    struct v4l2_ctrl_mpeg2_sequence mseq;
+    struct v4l2_ctrl_mpeg2_picture mpic;
+    struct v4l2_ctrl_mpeg2_quantisation mquant;
     struct v4l2_ctrl_hevc_slice_params hsp;
     uint32_t hep[256];           /* entry points of the pending slice (cedrus: up to 256 per slice) */
     int hnep;
@@ -334,10 +347,10 @@ static int v_configure(void *hw, const Geom *g)
     V *v = hw;
     teardown(v);
     v->g = *g;
-    int hevc = v->codec == PMHWDEC_CODEC_HEVC, vp8 = v->codec == PMHWDEC_CODEC_VP8;
-    uint32_t fmt = vp8 ? V4L2_PIX_FMT_VP8_FRAME : hevc ? V4L2_PIX_FMT_HEVC_SLICE : V4L2_PIX_FMT_H264_SLICE;
+    int hevc = v->codec == PMHWDEC_CODEC_HEVC, whole = whole_picture(v->codec);
+    uint32_t fmt = pixfmt(v->codec);
     if (g->bit_depth > (hevc ? 10 : 8)) { LOG("v4l2req: %d-bit not supported", g->bit_depth); return -1; }
-    if (!vp8 && (set_ctrl(v->vfd, hevc ? V4L2_CID_STATELESS_HEVC_DECODE_MODE : V4L2_CID_STATELESS_H264_DECODE_MODE,
+    if (!whole && (set_ctrl(v->vfd, hevc ? V4L2_CID_STATELESS_HEVC_DECODE_MODE : V4L2_CID_STATELESS_H264_DECODE_MODE,
                  v->dev.slice_mode ? V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED : V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED) ||
         set_ctrl(v->vfd, hevc ? V4L2_CID_STATELESS_HEVC_START_CODE : V4L2_CID_STATELESS_H264_START_CODE, v->dev.start_code))) {
         ERR("v4l2req: decode mode / start code: %s", strerror(errno));
@@ -390,7 +403,7 @@ static int v_configure(void *hw, const Geom *g)
     LOG("v4l2req: capture NV12 %ux%u, %u bytes per line, %u planes", mp ? f.fmt.pix_mp.width : f.fmt.pix.width, v->cap_h,
         v->bpl, v->cap_planes);
 
-    struct v4l2_requestbuffers rb = { .count = v->dev.slice_mode || vp8 ? SLICE_OUT_BUFS : OUT_BUFS, .memory = V4L2_MEMORY_MMAP, .type = OUT_T(v) };
+    struct v4l2_requestbuffers rb = { .count = v->dev.slice_mode || whole ? SLICE_OUT_BUFS : OUT_BUFS, .memory = V4L2_MEMORY_MMAP, .type = OUT_T(v) };
     if (xioctl(v->vfd, VIDIOC_REQBUFS, &rb) || rb.count < 1) { ERR("v4l2req: REQBUFS output: %s", strerror(errno)); return -1; }
     v->can_hold = !!(rb.capabilities & V4L2_BUF_CAP_SUPPORTS_M2M_HOLD_CAPTURE_BUF);
     if (v->dev.slice_mode && !v->can_hold) LOG("v4l2req: no HOLD_CAPTURE_BUF: single-slice pictures only");
@@ -466,6 +479,11 @@ static int send_request(V *v, int o, int hold)
     } else if (v->codec == PMHWDEC_CODEC_VP8) {
         c[0] = (struct v4l2_ext_control){ .id = V4L2_CID_STATELESS_VP8_FRAME, .size = sizeof v->vp8, .ptr = &v->vp8 };
         n = 1;
+    } else if (v->codec == PMHWDEC_CODEC_MPEG2) {
+        c[0] = (struct v4l2_ext_control){ .id = V4L2_CID_STATELESS_MPEG2_SEQUENCE, .size = sizeof v->mseq, .ptr = &v->mseq };
+        c[1] = (struct v4l2_ext_control){ .id = V4L2_CID_STATELESS_MPEG2_PICTURE, .size = sizeof v->mpic, .ptr = &v->mpic };
+        c[2] = (struct v4l2_ext_control){ .id = V4L2_CID_STATELESS_MPEG2_QUANTISATION, .size = sizeof v->mquant, .ptr = &v->mquant };
+        n = 3;
     }
     struct v4l2_ext_controls cs = { .which = V4L2_CTRL_WHICH_REQUEST_VAL, .count = n, .request_fd = req, .controls = c };
     int rc = 0;
@@ -940,6 +958,57 @@ static int v_vp8_frame(void *hw, const Vp8Job *j)
     return v_end_picture(hw, j->cur);
 }
 
+/* one frame or field picture. Both fields of a frame go into one capture buffer with one timestamp: the driver holds
+ * it after the first field if it can, else it comes back and is queued again. */
+static int v_mpeg2_picture(void *hw, const Mpeg2Job *j)
+{
+    V *v = hw;
+    const Mpeg2Hdrs *h = j->h;
+    const Mpeg2Pic *p = &h->pic;
+    Map *o = &v->out[v->next_out];
+    if (!p->second) {
+        if (v->cap_queued) drop_capture(v);           /* held for a second field that never came */
+        v->cur = j->cur;
+        v->cur_ts = ++v->counter;
+        v->ts[j->cur] = v->cur_ts * 1000000000ull;
+    }
+    v->failed = v->pending = v->nsent = 0;
+    if (!o->p || j->len > (int)o->len) {
+        ERR("v4l2req: picture does not fit the input buffer");
+        if (v->cap_queued) drop_capture(v);
+        return -1;
+    }
+    memcpy(o->p, j->data, j->len);
+    v->len = j->len;
+    v->mseq = (struct v4l2_ctrl_mpeg2_sequence){
+        .horizontal_size = h->seq.width, .vertical_size = h->seq.height, .vbv_buffer_size = h->seq.vbv_size,
+        .profile_and_level_indication = h->seq.profile_level, .chroma_format = h->seq.chroma_format,
+        .flags = h->seq.progressive ? V4L2_MPEG2_SEQ_FLAG_PROGRESSIVE : 0 };
+    struct v4l2_ctrl_mpeg2_picture *c = &v->mpic;
+    memset(c, 0, sizeof *c);
+    c->forward_ref_ts = v->ts[j->fwd];
+    c->backward_ref_ts = v->ts[j->bwd];
+    for (int i = 0; i < 4; i++) c->f_code[i >> 1][i & 1] = p->f_code[i >> 1][i & 1];
+    c->picture_coding_type = p->type;
+    c->picture_structure = p->structure;
+    c->intra_dc_precision = p->dc_precision;
+    /* top_first: older kernels tell a frame's second field by this flag, newer ones by the shared timestamp */
+    c->flags = (p->top_first ? V4L2_MPEG2_PIC_FLAG_TOP_FIELD_FIRST : 0) | (p->frame_pred_dct ? V4L2_MPEG2_PIC_FLAG_FRAME_PRED_DCT : 0) |
+               (p->concealment_mv ? V4L2_MPEG2_PIC_FLAG_CONCEALMENT_MV : 0) | (p->q_scale_type ? V4L2_MPEG2_PIC_FLAG_Q_SCALE_TYPE : 0) |
+               (p->intra_vlc ? V4L2_MPEG2_PIC_FLAG_INTRA_VLC : 0) | (p->alt_scan ? V4L2_MPEG2_PIC_FLAG_ALT_SCAN : 0) |
+               (p->repeat_first ? V4L2_MPEG2_PIC_FLAG_REPEAT_FIRST : 0) | (p->progressive ? V4L2_MPEG2_PIC_FLAG_PROGRESSIVE : 0);
+    memcpy(v->mquant.intra_quantiser_matrix, h->intra, 64);
+    memcpy(v->mquant.non_intra_quantiser_matrix, h->non_intra, 64);
+    memcpy(v->mquant.chroma_intra_quantiser_matrix, h->intra, 64);
+    memcpy(v->mquant.chroma_non_intra_quantiser_matrix, h->non_intra, 64);
+    if (h->first_field && v->can_hold) {              /* a first field: its frame's buffer stays with the driver */
+        if (queue_capture(v) == 0 && send_request(v, v->next_out, 1) == 0) return 0;
+        if (v->cap_queued) drop_capture(v);
+        return -1;
+    }
+    return v_end_picture(hw, j->cur);
+}
+
 static void v_export(void *hw, int slot, PmhwdecPicture *pic)
 {
     V *v = hw;
@@ -973,4 +1042,5 @@ static void *v_open_ops(PmhwdecCodec codec) { return v_open(codec); }
 
 const HwOps pmhwdec_v4l2req_ops = {
     "v4l2req", v_query, v_open_ops, v_configure, v_h264_slice, v_hevc_slice, v_export, v_close, v_end_picture, v_vp8_frame,
+    v_mpeg2_picture,
 };

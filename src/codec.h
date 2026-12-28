@@ -123,4 +123,42 @@ typedef struct Vp8Job {
     int len;
 } Vp8Job;
 
+/* ---------------- MPEG-2 ---------------- */
+enum { MPEG2_I = 1, MPEG2_P = 2, MPEG2_B = 3 };                 /* picture_coding_type */
+enum { MPEG2_TOP = 1, MPEG2_BOTTOM = 2, MPEG2_FRAME = 3 };      /* picture_structure */
+
+typedef struct Mpeg2Seq {
+    int ok, ext, scalable;                          /* ext: has the MPEG-2 sequence extension (else MPEG-1) */
+    int width, height, vbv_size, profile_level, progressive, chroma_format, low_delay;
+} Mpeg2Seq;
+
+typedef struct Mpeg2Pic {
+    int temporal_ref, type, structure, f_code[2][2], dc_precision, tff, frame_pred_dct, concealment_mv, q_scale_type;
+    int intra_vlc, alt_scan, repeat_first, progressive;
+    int second, top_first;                          /* field pictures: the frame's second one; the top field came first */
+    int ext_off;                                    /* where the picture coding extension's payload starts in the input */
+} Mpeg2Pic;
+
+typedef struct Mpeg2Hdrs {
+    Mpeg2Seq seq;
+    uint8_t intra[64], non_intra[64];               /* quantizer matrices in effect, zigzag order */
+    int closed_gop;
+    Mpeg2Pic pic;
+    int slices, slices_len;                         /* the picture's slices in the input, start codes included */
+    int first_field, first_type, first_ref;         /* structure of a first field still waiting for its second; 0 = none */
+} Mpeg2Hdrs;
+
+/* parses from pos through the end of the next picture; returns where that is. slices_len == 0: no picture there */
+int mpeg2_next(Mpeg2Hdrs *h, const uint8_t *d, int size, int pos);
+int mpeg2_supported(const Mpeg2Hdrs *h);            /* after a picture: 4:2:0 MPEG-2? */
+int mpeg2_valid(const Mpeg2Hdrs *h);
+int mpeg2_interlaced(const Mpeg2Pic *p);            /* PmhwdecPicture.interlaced */
+
+typedef struct Mpeg2Job {
+    const Mpeg2Hdrs *h;
+    int cur, fwd, bwd;                              /* slots; I / P: bwd = cur (a second field predicts from the first) */
+    const uint8_t *data;                            /* the slices */
+    int len;
+} Mpeg2Job;
+
 #endif

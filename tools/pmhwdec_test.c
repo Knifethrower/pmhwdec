@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-/* pmhwdec-test: decodes an Annex-B H.264 / HEVC file or an IVF VP8 file through the public pmhwdec API only.
+/* pmhwdec-test: decodes an Annex-B H.264 / HEVC file, an IVF VP8 file or an MPEG-2 video elementary stream through the public pmhwdec API only.
  * Prints one line per picture in OUTPUT order: "FRAME <n> 0 <n> <pts> ... adler=<hex>" (FFmpeg framecrc's adler32 of
  * the visible NV12), so `ffmpeg -i f -pix_fmt nv12 -f framecrc` compares line by line (probe/compare_crc.py).
- * Usage: pmhwdec-test [-c h264|hevc] [-n max_access_units] [-o first_frames.nv12 -d count] file
+ * Usage: pmhwdec-test [-c h264|hevc|mpeg2] [-f] [-n max_access_units] [-o first_frames.nv12 -d count] [-r reference.nv12] file
+ *        (-f: send the two fields of a field-coded MPEG-2 frame one by one; -r: how far the frames are from another
+ *        decoder's, for as many frames as that file has: MPEG-2 is not specified to the bit)
  *        pmhwdec-test -q      (capabilities only) */
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,7 +40,24 @@ static int frames, speed_only;
 static double get_time, copy_time;
 static FILE *dump;
 static int dump_left;
-static uint8_t *copybuf;
+static uint8_t *copybuf, *refbuf;
+static FILE *ref;
+static int ref_frames, ref_max, ref_worst;           /* compared so far, largest difference, frame with the largest error */
+static double ref_mse;                               /* of that frame */
+
+static void compare(int size)
+{
+    if (fread(refbuf, 1, size, ref) != (size_t)size) { fclose(ref); ref = NULL; return; }
+    int64_t sum = 0;
+    for (int i = 0; i < size; i++) {
+        int d = abs(copybuf[i] - refbuf[i]);
+        if (d > ref_max) ref_max = d;
+        sum += d * d;
+    }
+    double mse = (double)sum / size;
+    if (mse > ref_mse) { ref_mse = mse; ref_worst = frames; }
+    ref_frames++;
+}
 
 static void drain(PmhwdecDecoder *d)
 {
@@ -57,8 +76,10 @@ static void drain(PmhwdecDecoder *d)
         for (int y = 0; y < h / 2; y++, dst += w) memcpy(dst, pic.plane[1] + (pic.top / 2 + y) * pic.stride[1] + pic.left, w);
         copy_time += now() - t0;
         uint32_t ad = adler(copybuf, w * h * 3 / 2, 0);
+        if (ref) compare(w * h * 3 / 2);
         if (dump && dump_left > 0) { fwrite(copybuf, 1, w * h * 3 / 2, dump); dump_left--; }
-        printf("FRAME %d 0 %d pts %lld %dx%d%s adler=%08x\n", frames, frames, (long long)pic.pts, w, h, pic.corrupt ? " CORRUPT" : "", ad);
+        printf("FRAME %d 0 %d pts %lld %dx%d%s%s adler=%08x\n", frames, frames, (long long)pic.pts, w, h, pic.corrupt ? " CORRUPT" : "",
+               pic.interlaced == 1 ? " TFF" : pic.interlaced == 2 ? " BFF" : "", ad);
         frames++;
         pmhwdec_put(d, &pic);
     }
@@ -70,22 +91,59 @@ static void print_result(int errors, int aus, int agains, double send_time, doub
            errors ? "ERRORS" : "OK", aus, frames, errors, agains, send_time * 1e3 / (frames ? frames : 1),
            get_time * 1e3 / (frames ? frames : 1), copy_time * 1e3 / (frames ? frames : 1), total * 1e3 / (frames ? frames : 1),
            frames / (total > 0 ? total : 1));
+    if (ref_frames) printf("COMPARE %d frames: largest difference %d, worst frame %d with a mean squared error of %.4f\n", ref_frames, ref_max, ref_worst, ref_mse);
 }
 
+/* the next access unit of a stream without NAL units: 1 = found (*at, *len; *pos moves past it) */
+typedef int (*NextAu)(const uint8_t *f, long n, long *pos, long *at, long *len);
+
 /* VP8 in IVF: a 32-byte file header (its length at offset 6), then a 12-byte header before each frame */
-static int run_ivf(const uint8_t *f, long n, int max_au)
+static int next_ivf(const uint8_t *f, long n, long *pos, long *at, long *len)
 {
-    PmhwdecDecoder *d = pmhwdec_open(PMHWDEC_CODEC_VP8, 0, 0);
+    if (*pos + 12 > n) return 0;
+    const uint8_t *h = f + *pos;
+    *len = h[0] | h[1] << 8 | h[2] << 16 | (long)h[3] << 24;
+    *at = *pos + 12;
+    *pos = *at + *len;
+    return *pos <= n;
+}
+
+static int split_fields;
+
+/* MPEG-2: a frame's headers and slices; the second field picture of a field-coded frame comes along */
+static int next_mpeg2(const uint8_t *f, long n, long *pos, long *at, long *len)
+{
+    int first = 0, slices = 0, structure = 0;
+    long i = *pos;
+    *at = *pos;
+    for (; i + 4 <= n; i++) {
+        if (f[i] || f[i + 1] || f[i + 2] != 1) continue;
+        int code = f[i + 3];
+        if (code >= 1 && code <= 0xaf) { slices = 1; continue; }
+        if (slices) {
+            if (split_fields || structure == 3 || first) break;
+            first = structure;
+            slices = 0;
+        }
+        if (code == 0xb5 && i + 7 <= n && f[i + 4] >> 4 == 8) structure = f[i + 6] & 3;
+    }
+    if (i + 4 > n) i = n;
+    *pos = i;
+    *len = i - *at;
+    return slices;
+}
+
+static int run_plain(PmhwdecCodec codec, NextAu next, long pos, const uint8_t *f, long n, int max_au)
+{
+    PmhwdecDecoder *d = pmhwdec_open(codec, 0, 0);
     if (!d) { printf("RESULT NOHW no hardware decoder\n"); return 1; }
     printf("backend %s\n", pmhwdec_backend_name(d));
     double send_time = 0, t_start = now();
     int aus = 0, errors = 0, agains = 0;
-    for (long pos = f[6] | f[7] << 8; pos + 12 <= n && aus < max_au;) {
-        long len = f[pos] | f[pos + 1] << 8 | f[pos + 2] << 16 | (long)f[pos + 3] << 24;
-        if (pos + 12 + len > n) break;
+    for (long at, len; aus < max_au && next(f, n, &pos, &at, &len);) {
         double t0 = now();
         int r, stuck = 0, before = frames;
-        while ((r = pmhwdec_send(d, f + pos + 12, (int)len, aus)) == PMHWDEC_AGAIN) {
+        while ((r = pmhwdec_send(d, f + at, (int)len, aus)) == PMHWDEC_AGAIN) {
             send_time += now() - t0;
             agains++;
             drain(d);
@@ -101,7 +159,6 @@ static int run_ivf(const uint8_t *f, long n, int max_au)
         if (r != PMHWDEC_OK) errors++;
         aus++;
         drain(d);
-        pos += 12 + len;
     }
     pmhwdec_send(d, NULL, 0, 0);
     drain(d);
@@ -114,7 +171,7 @@ static int run_ivf(const uint8_t *f, long n, int max_au)
 
 int main(int argc, char **argv)
 {
-    const char *path = NULL, *codec_name = NULL, *dump_path = NULL;
+    const char *path = NULL, *codec_name = NULL, *dump_path = NULL, *ref_path = NULL;
     int max_au = 1 << 30, query = 0;
     dump_left = 3;
     for (int i = 1; i < argc; i++) {
@@ -122,12 +179,14 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-n") && i + 1 < argc) max_au = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) dump_path = argv[++i];
         else if (!strcmp(argv[i], "-d") && i + 1 < argc) dump_left = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-r") && i + 1 < argc) ref_path = argv[++i];
         else if (!strcmp(argv[i], "-q")) query = 1;
         else if (!strcmp(argv[i], "-s")) speed_only = 1;
+        else if (!strcmp(argv[i], "-f")) split_fields = 1;
         else path = argv[i];
     }
     if (query) {
-        const char *names[] = { "H.264", "HEVC", "VP9", "VP8" };
+        const char *names[] = { "H.264", "HEVC", "VP9", "VP8", "MPEG-2" };
         for (int c = 0; c < PMHWDEC_CODEC_COUNT; c++) {
             PmhwdecCaps caps;
             if (pmhwdec_query(c, &caps)) printf("%s: no hardware\n", names[c]);
@@ -135,7 +194,7 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (!path) { fprintf(stderr, "usage: %s [-c h264|hevc] [-n max_au] [-o dump.nv12 -d n] file | -q\n", argv[0]); return 2; }
+    if (!path) { fprintf(stderr, "usage: %s [-c h264|hevc|mpeg2] [-f] [-n max_au] [-o dump.nv12 -d n] [-r ref.nv12] file | -q\n", argv[0]); return 2; }
     int hevc = codec_name ? !strcmp(codec_name, "hevc") : (strstr(path, ".hevc") || strstr(path, ".h265") || strstr(path, ".265"));
     FILE *f = fopen(path, "rb");
     if (!f) { perror(path); return 1; }
@@ -146,8 +205,11 @@ int main(int argc, char **argv)
     if (!es || fread(es, 1, n, f) != (size_t)n) { fprintf(stderr, "read failed\n"); return 1; }
     fclose(f);
     if (dump_path) dump = fopen(dump_path, "wb");
+    if (ref_path && !(ref = fopen(ref_path, "rb"))) { perror(ref_path); return 1; }
     copybuf = malloc(4096 * 2304 * 3 / 2);
-    if (n > 32 && !memcmp(es, "DKIF", 4)) return run_ivf(es, n, max_au);
+    refbuf = malloc(4096 * 2304 * 3 / 2);
+    if (n > 32 && !memcmp(es, "DKIF", 4)) return run_plain(PMHWDEC_CODEC_VP8, next_ivf, es[6] | es[7] << 8, es, n, max_au);
+    if (codec_name ? !strcmp(codec_name, "mpeg2") : strstr(path, ".m2v") != NULL) return run_plain(PMHWDEC_CODEC_MPEG2, next_mpeg2, 0, es, n, max_au);
 
     PmhwdecDecoder *d = pmhwdec_open(hevc ? PMHWDEC_CODEC_HEVC : PMHWDEC_CODEC_H264, 0, 0);
     if (!d) { printf("RESULT NOHW no hardware decoder\n"); return 1; }

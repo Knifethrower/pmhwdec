@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* pmhwdec-cedard: the Allwinner video engine decoder (cedar.c, ported from Linux Cedrus, GPL) as its own program.
  * libpmhwdec (LGPL) starts one per decoder with a socketpair on fd 3 (CD_FD) and talks cedar_ipc.h to it; the
- * helper runs the shared stateless core (stateless.c, h264.c, hevc.c) over cedar.c's HwOps and hands pictures back
+ * helper runs the shared stateless core (stateless.c, h264.c, hevc.c, vp8.c, mpeg2.c) over cedar.c's HwOps and hands pictures back
  * as dma-buf fds. It exits when the socket closes, so a crashed or killed caller leaves nothing behind. */
 #include <errno.h>
 #include <stdlib.h>
@@ -96,6 +96,7 @@ int main(void)
                 if (pic.dmabuf_fd < 0) { be->put(ctx, &pic); rep.status = -1; break; }
                 rep.width = pic.width; rep.height = pic.height; rep.left = pic.left; rep.top = pic.top;
                 rep.stride0 = pic.stride[0]; rep.stride1 = pic.stride[1]; rep.corrupt = pic.corrupt;
+                rep.interlaced = pic.interlaced;
                 rep.offset0 = pic.offset[0]; rep.offset1 = pic.offset[1]; rep.fourcc = pic.drm_fourcc;
                 rep.modifier = pic.drm_modifier; rep.pts = pic.pts;
                 rep.token = (uint32_t)(intptr_t)pic.priv;

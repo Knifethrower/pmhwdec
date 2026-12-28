@@ -34,6 +34,8 @@ python3 -I "$HERE/patch_no_enc.py" "$SRC"       # no encoder framework: see the 
 echo "patched: encoder framework out of the CMake lists, mpp/codec/pmhwdec_noenc.c stubs (pmhwdec rkmpp/patch_no_enc.py)" >> "$HERE/MPP_VERSION.txt"
 python3 -I "$HERE/patch_no_dbg_log.py" "$SRC"   # mpp_dbg() traces compile out unless MPP_DBG_LOG=1
 echo "patched: osal/inc/mpp_debug.h takes PMHWDEC_NO_DBG_LOG (pmhwdec rkmpp/patch_no_dbg_log.py)" >> "$HERE/MPP_VERSION.txt"
+python3 -I "$HERE/patch_m2v_fields.py" "$SRC"   # MPEG-2 field pictures: the first field as src/rkmpp.c says
+echo "patched: mpp/codec/dec/m2v/m2vd_parser.c reads top_field_first in field pictures (pmhwdec rkmpp/patch_m2v_fields.py)" >> "$HERE/MPP_VERSION.txt"
 cat > "$SRC/../$ARCH.cmake" <<EOF
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR $PROC)
@@ -50,9 +52,9 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 EOF
 B=$SRC/../mpp-build; [ "$ARCH" = aarch64 ] || B=$SRC/../mpp-build-$ARCH
 rm -rf "$B" && mkdir -p "$B"
-# only what libpmhwdec drives (mpp/codecs.cmake options): H.264, HEVC and VP8 decode; no other decoder, no encoder
-CODECS="-DENABLE_H264D=ON -DENABLE_H265D=ON -DENABLE_VP8D=ON"
-for c in AVSD AVS2D H263D MPEG2D MPEG4D VP9D JPEGD AV1D H264E H265E JPEGE VP8E; do CODECS="$CODECS -DENABLE_$c=OFF"; done
+# only what libpmhwdec drives (mpp/codecs.cmake options): H.264, HEVC, VP8 and MPEG-2 decode; no other decoder, no encoder
+CODECS="-DENABLE_H264D=ON -DENABLE_H265D=ON -DENABLE_VP8D=ON -DENABLE_MPEG2D=ON"
+for c in AVSD AVS2D H263D MPEG4D VP9D JPEGD AV1D H264E H265E JPEGE VP8E; do CODECS="$CODECS -DENABLE_$c=OFF"; done
 # decoder IPs (mpp/soc.cmake MPP_HW_TYPES) = which HAL files are built; each HAL registers only on the SoCs in its
 # .soc_type list. PortMaster's Rockchip chips (DESIGN.md) use:
 #   VDPU2   hal_h264d_vdpu2   RK3326/PX30 H.264 (vpu_service); also listed for RK3399/3328/356x/3588 as 2nd choice

@@ -176,7 +176,8 @@ static int cc_query(PmhwdecCodec codec, PmhwdecCaps *caps)
 {
     static int done[PMHWDEC_CODEC_COUNT], ok[PMHWDEC_CODEC_COUNT];
     static PmhwdecCaps cached[PMHWDEC_CODEC_COUNT];
-    if (codec != PMHWDEC_CODEC_H264 && codec != PMHWDEC_CODEC_HEVC && codec != PMHWDEC_CODEC_VP8) return -1;
+    if (codec != PMHWDEC_CODEC_H264 && codec != PMHWDEC_CODEC_HEVC && codec != PMHWDEC_CODEC_VP8 &&
+        codec != PMHWDEC_CODEC_MPEG2) return -1;
     if (__atomic_load_n(&engine_stuck, __ATOMIC_RELAXED)) return -1;
     if (!done[codec]) {
         done[codec] = 1;
@@ -275,6 +276,7 @@ static int cc_get(void *ctx, PmhwdecPicture *pic)
     pic->stride[0] = r.stride0; pic->stride[1] = r.stride1;
     pic->pts = r.pts;
     pic->corrupt = r.corrupt;
+    pic->interlaced = r.interlaced;
     pic->dmabuf_fd = m->fd;
     pic->drm_fourcc = r.fourcc;
     pic->drm_modifier = r.modifier;

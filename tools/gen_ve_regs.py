@@ -33,6 +33,12 @@ def fold(expr):
     return int(eval(e, {"__builtins__": {}}))   # only numbers and operators remain
 
 
+SPECIAL = {     # more than one argument, or a statement expression: (parameters, body)
+    "VE_DEC_MPEG_MP12HDR_F_CODE": ("(s, t, v)", "(((unsigned long)(v) & 0xf) << (24 - 4 * (t) - 8 * (s)))"),
+    "VE_DEC_MPEG_IQMINPUT_WEIGHT": ("(i, v)", "(VE_FIELD(i, 13, 8) | VE_FIELD(v, 7, 0))"),
+    "VE_DEC_MPEG_VLD_ADDR_BASE": ("(a)", "(((a) & 0x0ffffff0) | ((a) >> 28))"),
+}
+
 lines = []
 for name in used:
     params, body = defs[name]
@@ -61,6 +67,17 @@ for name in used:
     if name == "VE_H264_TRIGGER_TYPE_BIN_LENS":
         lines.append(("raw", name, "VE_FIELD((a) - 1, 18, 16)"))
         continue
+    m = re.fullmatch(r"\(\(v\) \? BIT\((\d+)\) : 0\)", body)
+    if m:
+        lines.append(("raw", name, "((a) ? 0x%x : 0)" % (1 << int(m.group(1)))))
+        continue
+    m = re.fullmatch(r"SHIFT_AND_MASK_BITS\(DIV_ROUND_UP\((\w+), 16\), (\d+), (\d+)\)", body)
+    if m:
+        lines.append(("raw", name, "VE_FIELD(((a) + 15) / 16, %s, %s)" % (m.group(2), m.group(3))))
+        continue
+    if name in SPECIAL:
+        lines.append(("full", name, SPECIAL[name]))
+        continue
     if name == "VE_VP8_FSIZE_WIDTH":
         lines.append(("raw", name, "VE_FIELD(((a) + 15) / 16, 15, 8)"))
         continue
@@ -85,6 +102,8 @@ for kind, name, val in lines:
         out.append("#define %-70s (((a) >> %d) & VE_FIELD(~0UL, %d, %d))" % (name + "(a)", val[0], val[1], val[2]))
     elif kind == "shr":
         out.append("#define %-70s ((a) >> %d)" % (name + "(a)", val))
+    elif kind == "full":
+        out.append("#define %-70s %s" % (name + val[0], val[1]))
     else:
         out.append("#define %-70s %s" % (name + "(a)", val))
 out += ["", "#endif", ""]

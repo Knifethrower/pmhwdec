@@ -38,10 +38,12 @@ echo "self-test results: $(tr '\n' ';' < "$C" 2>/dev/null)"
 
 line "test clips (every frame compared with FFmpeg's decode)"
 for f in seq_p_cavlc.h264 seq_b_pyramid.h264 seq_720p_temporal.h264 h264_slices.h264 bbb_h264.h264 \
-         hevc_intra.hevc hevc_pb.hevc hevc_pb_wpp.hevc hevc_slices.hevc hevc_720p_10bit.hevc bbb8.hevc bbb10.hevc; do
+         hevc_intra.hevc hevc_pb.hevc hevc_pb_wpp.hevc hevc_slices.hevc hevc_720p_10bit.hevc bbb8.hevc bbb10.hevc \
+         vp8_inter.ivf vp8_altref.ivf vp8_720p.ivf vp8_1080p.ivf mpeg2_ipb.m2v mpeg2_interlaced.m2v; do
     c=${f%.*}
     [ -f "$K/clips/$f" ] || continue
-    PMHWDEC_LOG=1 timeout 120 "$K/pmhwdec-test" "$K/clips/$f" > /tmp/pmhwdec-kit.log 2> /tmp/pmhwdec-kit.err
+    ref=; [ -f "$K/clips/$c.ref.nv12" ] && ref=$K/clips/$c.ref.nv12      # MPEG-2: not specified to the bit
+    PMHWDEC_LOG=1 timeout 120 "$K/pmhwdec-test" ${ref:+-r "$ref"} "$K/clips/$f" > /tmp/pmhwdec-kit.log 2> /tmp/pmhwdec-kit.err
     rc=$?
     res=$(grep '^RESULT' /tmp/pmhwdec-kit.log | sed 's/ send_errors.*per frame:/,/')
     [ -n "$res" ] || res="RESULT none (exit code $rc)"
@@ -54,6 +56,8 @@ for f in seq_p_cavlc.h264 seq_b_pyramid.h264 seq_720p_temporal.h264 h264_slices.
                 for (i = 0; i < m; i++) if (ref[i] != ours[i]) bad++
                 printf "%d of %d frames bit-exact (%d decoded, %d in the reference)", m - bad, m, o, r
             }' "$K/clips/$c.ref.crc" /tmp/pmhwdec-kit.log)
+    elif [ -n "$ref" ]; then
+        exact=$(grep '^COMPARE' /tmp/pmhwdec-kit.log)
     else
         exact="10-bit: no reference here (the self-test checks it)"
     fi

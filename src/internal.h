@@ -37,6 +37,7 @@ typedef struct Slot {
     int poc, frame_num, pic_num;
     int epoch;                   /* bumps at every IDR / IRAP that starts a coded video sequence */
     int queued, held, corrupt, used;
+    int interlaced;              /* PmhwdecPicture.interlaced */
     int64_t pts;
 } Slot;
 
@@ -54,6 +55,7 @@ typedef struct Geom {
 struct H264Job;
 struct HevcJob;
 struct Vp8Job;
+struct Mpeg2Job;
 
 typedef struct HwOps {
     const char *name;
@@ -68,6 +70,7 @@ typedef struct HwOps {
      * called before reference marking. 0 ok, 1 decoded with errors, -1 failed */
     int (*end_picture)(void *hw, int slot);
     int (*vp8_frame)(void *hw, const struct Vp8Job *j);     /* one whole frame; 0 ok, 1 decoded with errors, -1 failed */
+    int (*mpeg2_picture)(void *hw, const struct Mpeg2Job *j);   /* one frame or field picture; the same results */
 } HwOps;
 
 typedef struct SL {
@@ -108,6 +111,11 @@ void *vp8_new(void);
 int vp8_frame(SL *s, const uint8_t *data, int size, int64_t pts);
 void vp8_reset(SL *s);
 void vp8_free(void *st);
+void *mpeg2_new(void);
+int mpeg2_frame(SL *s, const uint8_t *data, int size, int64_t pts);
+void mpeg2_end_picture(SL *s);
+void mpeg2_reset(SL *s);
+void mpeg2_free(void *st);
 
 /* backends */
 extern const HwOps pmhwdec_cedar_ops;               /* pmhwdec-cedard only (GPL): the library uses the client */

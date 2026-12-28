@@ -11,7 +11,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "internal.h"
+#include "codec.h"
 #include "rk_mpi.h"
 #include "mpp_buffer.h"
 #include "mpp_frame.h"
@@ -32,6 +32,8 @@ static struct {
     MPP_RET (*packet_init)(MppPacket *, void *, size_t);
     MPP_RET (*packet_deinit)(MppPacket *);
     void (*packet_set_pts)(MppPacket, RK_S64);
+    void (*packet_set_dts)(MppPacket, RK_S64);
+    RK_S64 (*frame_dts)(const MppFrame);
     MPP_RET (*packet_set_eos)(MppPacket);
     MPP_RET (*frame_deinit)(MppFrame *);
     RK_U32 (*frame_width)(const MppFrame), (*frame_height)(const MppFrame);
@@ -74,7 +76,8 @@ static int load_mpp(void)
     SYM(create, "mpp_create") SYM(init, "mpp_init") SYM(destroy, "mpp_destroy")
     SYM(check_format, "mpp_check_support_format")
     SYM(packet_init, "mpp_packet_init") SYM(packet_deinit, "mpp_packet_deinit")
-    SYM(packet_set_pts, "mpp_packet_set_pts") SYM(packet_set_eos, "mpp_packet_set_eos")
+    SYM(packet_set_pts, "mpp_packet_set_pts") SYM(packet_set_dts, "mpp_packet_set_dts") SYM(frame_dts, "mpp_frame_get_dts")
+    SYM(packet_set_eos, "mpp_packet_set_eos")
     SYM(frame_deinit, "mpp_frame_deinit")
     SYM(frame_width, "mpp_frame_get_width") SYM(frame_height, "mpp_frame_get_height")
     SYM(frame_hstride, "mpp_frame_get_hor_stride") SYM(frame_vstride, "mpp_frame_get_ver_stride")
@@ -94,7 +97,7 @@ static int load_mpp(void)
 static MppCodingType coding(PmhwdecCodec c)
 {
     return c == PMHWDEC_CODEC_H264 ? MPP_VIDEO_CodingAVC : c == PMHWDEC_CODEC_HEVC ? MPP_VIDEO_CodingHEVC :
-           c == PMHWDEC_CODEC_VP8 ? MPP_VIDEO_CodingVP8 : MPP_VIDEO_CodingVP9;
+           c == PMHWDEC_CODEC_VP8 ? MPP_VIDEO_CodingVP8 : c == PMHWDEC_CODEC_MPEG2 ? MPP_VIDEO_CodingMPEG2 : MPP_VIDEO_CodingVP9;
 }
 
 static int soc_is_rk3326(void)
@@ -128,8 +131,8 @@ static int rk_query(PmhwdecCodec codec, PmhwdecCaps *caps)
                              denied, (int)getuid());
     if (!node || !load_mpp()) return -1;
     if (M.check_format(MPP_CTX_DEC, coding(codec)) != MPP_OK) return -1;
-    caps->max_width = 4096;
-    caps->max_height = 2304;
+    caps->max_width = codec == PMHWDEC_CODEC_MPEG2 ? 1920 : 4096;      /* MPP's own limit for MPEG-2 */
+    caps->max_height = codec == PMHWDEC_CODEC_MPEG2 ? 1088 : 2304;
     /* 10-bit HEVC: NV15 -> NV12 in rk_get. Not on RK3326 / PX30: its HEVC block is Main only, MPP takes Main 10 there
      * but every picture comes out wrong (R36S 2GB, 2026-10-30) */
     caps->max_bit_depth = codec == PMHWDEC_CODEC_HEVC && !soc_is_rk3326() ? 10 : 8;
@@ -139,6 +142,7 @@ static int rk_query(PmhwdecCodec codec, PmhwdecCaps *caps)
 
 /* ---------------- decoder ---------------- */
 #define CONV_BUFS 8
+#define M2_PICS 256              /* more than MPP ever holds at once */
 typedef struct Held { MppFrame f; int conv; } Held;   /* what pic->priv points at */
 
 typedef struct Rk {
@@ -151,6 +155,13 @@ typedef struct Rk {
     uint8_t *conv[CONV_BUFS];
     size_t conv_size;
     int conv_used[CONV_BUFS];
+    /* MPEG-2 (send_mpeg2) */
+    Mpeg2Hdrs m2;
+    int m2_done;                               /* pictures of this access unit MPP already took, when it is sent again */
+    uint8_t *m2_buf;
+    int m2_cap;
+    unsigned m2_n;
+    struct { int64_t pts; int interlaced; } m2_pic[M2_PICS];
 } Rk;
 
 /* NV15: 4 x 10-bit samples in 5 bytes, little endian. The top 8 bits of each (truncation, as the Allwinner engine
@@ -198,16 +209,67 @@ static void *rk_open(PmhwdecCodec codec, int width, int height)
     if (M.create(&r->ctx, &r->mpi) != MPP_OK) { free(r); return NULL; }
     RK_U32 split = 0;                               /* we hand over whole access units */
     r->mpi->control(r->ctx, MPP_DEC_SET_PARSER_SPLIT_MODE, &split);
+    if (codec == PMHWDEC_CODEC_MPEG2) {             /* interlaced frames come out as they are coded */
+        RK_U32 off = 0;
+        r->mpi->control(r->ctx, MPP_DEC_SET_ENABLE_DEINTERLACE, &off);
+    }
     if (M.init(r->ctx, MPP_CTX_DEC, coding(codec)) != MPP_OK) { M.destroy(r->ctx); free(r); LOG("rkmpp: mpp_init failed"); return NULL; }
     RK_S64 timeout = 0;                             /* non-blocking decode_get_frame */
     r->mpi->control(r->ctx, MPP_SET_OUTPUT_TIMEOUT, &timeout);
     return r;
 }
 
+/* MPP's MPEG-2 parser needs help: it takes one picture per packet; it tells the first field of a frame by
+ * top_field_first, which is always 0 in field pictures; and it replaces our pts with its own estimate of the display
+ * time. So: one packet per picture, the flag set as it expects, and the dts, which it passes on, as a picture number. */
+static int send_mpeg2(Rk *r, const uint8_t *d, int size, int64_t pts)
+{
+    Mpeg2Hdrs *h = &r->m2;
+    int n = 0;
+    for (int pos = 0; pos < size;) {
+        int start = pos, first[3] = { h->first_field, h->first_type, h->first_ref };
+        pos = mpeg2_next(h, d, size, pos);
+        if (n++ < r->m2_done) { h->first_field = first[0]; continue; }
+        if (h->slices_len && h->seq.ok && !mpeg2_supported(h)) { r->unsupported = 1; return PMHWDEC_UNSUPPORTED; }
+        int len = pos - start;
+        if (len > r->m2_cap) {
+            uint8_t *b = realloc(r->m2_buf, len);
+            if (!b) return PMHWDEC_ERROR;
+            r->m2_buf = b;
+            r->m2_cap = len;
+        }
+        memcpy(r->m2_buf, d + start, len);
+        const Mpeg2Pic *p = &h->pic;
+        if (h->slices_len && (p->structure == MPEG2_TOP || p->structure == MPEG2_BOTTOM)) {
+            uint8_t *flags = r->m2_buf + p->ext_off - start + 3;       /* top_field_first is its highest bit */
+            *flags = (uint8_t)((*flags & 0x7f) | (p->top_first ? 0x80 : 0));
+        }
+        unsigned id = r->m2_n % M2_PICS;
+        r->m2_pic[id].pts = pts;
+        r->m2_pic[id].interlaced = mpeg2_interlaced(p);
+        MppPacket pkt = NULL;
+        if (M.packet_init(&pkt, r->m2_buf, len) != MPP_OK) return PMHWDEC_ERROR;
+        M.packet_set_dts(pkt, id);
+        MPP_RET ret = r->mpi->decode_put_packet(r->ctx, pkt);
+        M.packet_deinit(&pkt);
+        if (ret == MPP_ERR_BUFFER_FULL) {
+            h->first_field = first[0]; h->first_type = first[1]; h->first_ref = first[2];
+            r->m2_done = n - 1;
+            usleep(1000);
+            return PMHWDEC_AGAIN;
+        }
+        if (ret != MPP_OK) { r->m2_done = 0; return PMHWDEC_ERROR; }
+        r->m2_n++;
+    }
+    r->m2_done = 0;
+    return PMHWDEC_OK;
+}
+
 static int rk_send(void *ctx, const uint8_t *data, int size, int64_t pts)
 {
     Rk *r = ctx;
     if (r->unsupported) return PMHWDEC_UNSUPPORTED;
+    if (r->codec == PMHWDEC_CODEC_MPEG2 && data && size > 0) return send_mpeg2(r, data, size, pts);
     MppPacket pkt = NULL;
     if (!data || size <= 0) {
         if (M.packet_init(&pkt, NULL, 0) != MPP_OK) return PMHWDEC_ERROR;
@@ -281,6 +343,11 @@ static int rk_get(void *ctx, PmhwdecPicture *pic)
         pic->plane[1] = p + hs * vs;
         pic->stride[0] = pic->stride[1] = hs;
         pic->pts = M.frame_pts(f);
+        if (r->codec == PMHWDEC_CODEC_MPEG2) {
+            unsigned id = (unsigned)M.frame_dts(f) % M2_PICS;
+            pic->pts = r->m2_pic[id].pts;
+            pic->interlaced = r->m2_pic[id].interlaced;
+        }
         pic->corrupt = M.frame_errinfo(f) || M.frame_discard(f);
         pic->dmabuf_fd = M.buf_fd(b, __func__);
         pic->drm_fourcc = DRM_FORMAT_NV12;
@@ -327,6 +394,8 @@ static void rk_flush(void *ctx)
     Rk *r = ctx;
     r->mpi->reset(r->ctx);
     r->eos_sent = r->eos_seen = 0;
+    r->m2.first_field = 0;
+    r->m2_done = 0;
 }
 
 static void rk_close(void *ctx)
@@ -337,6 +406,7 @@ static void rk_close(void *ctx)
     M.destroy(r->ctx);
     if (r->group) M.group_put(r->group);
     for (int i = 0; i < CONV_BUFS; i++) free(r->conv[i]);
+    free(r->m2_buf);
     free(r);
 }
 

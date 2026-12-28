@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 /* Known-answer self-test: before a backend is used for a codec, it decodes a tiny built-in clip (selftest_data.h:
- * H.264 High with B-frames, HEVC Main, HEVC Main 10; 160x96, 6 frames) and every frame's 8x8 block means must be
+ * H.264 High with B-frames, HEVC Main, HEVC Main 10, VP8, interlaced MPEG-2; 160x96, 6 frames) and every frame's 8x8 block means must be
  * within ST_TOLERANCE of FFmpeg's. A chip nobody tested (or a driver that misbehaves) then either decodes right or
  * is not used: the caller gets "no hardware" and decodes in software, never a wrong picture. Block means, not exact
- * checksums: some decoders differ from FFmpeg by +-1 now and then (RP5 Iris H.264), which moves no mean by more
+ * checksums: some decoders differ from FFmpeg by +-1 now and then (RP5 Iris H.264; MPEG-2 everywhere, its
+ * inverse DCT is not specified to the bit), which moves no mean by more
  * than 1, while wrong formats, colors, references or frame order move them by tens.
  * Each test runs in its own thread with a time limit: a decoder that hangs counts as failed for every codec of that
  * backend. Results are kept in /tmp/pmhwdec-selftest.<uid> for the current boot and library build.

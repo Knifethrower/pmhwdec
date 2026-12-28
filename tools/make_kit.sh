@@ -16,8 +16,9 @@ cp "$P/kit/pmhwdec-test/run.sh" "$P/out/$TEST_ARCH/pmhwdec-test" "$O/pmhwdec-ced
 for f in seq_p_cavlc.h264 seq_b_pyramid.h264 seq_720p_temporal.h264 h264_slices.h264 bbb_h264.h264 \
          hevc_intra.hevc hevc_pb.hevc hevc_pb_wpp.hevc hevc_slices.hevc hevc_720p_10bit.hevc bbb8.hevc bbb10.hevc \
          vp8_inter.ivf vp8_altref.ivf vp8_tokens.ivf vp8_segments.ivf vp8_profile1.ivf vp8_profile2.ivf vp8_profile3.ivf \
-         vp8_odd_size.ivf vp8_720p.ivf vp8_1080p.ivf; do
+         vp8_odd_size.ivf vp8_720p.ivf vp8_1080p.ivf mpeg2_ipb.m2v mpeg2_interlaced.m2v; do
     cp "$P/probe/clips/$f" "$K/clips/"
+    case $f in *.m2v) head -c 2764800 "$P/probe/clips/${f%.*}.ref.nv12" > "$K/clips/${f%.*}.ref.nv12"; continue ;; esac   # 24 frames
     [ -f "$P/probe/clips/${f%.*}.ref.crc" ] && cp "$P/probe/clips/${f%.*}.ref.crc" "$K/clips/"
 done
 cp "$P/LICENSE" "$K/licenses/LICENSE.pmhwdec.txt"

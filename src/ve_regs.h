@@ -132,6 +132,56 @@
 #define VE_DEC_H265_TRIGGER_DEC_SLICE                                          0x8
 #define VE_DEC_H265_TRIGGER_FLUSH_BITS                                         0x3
 #define VE_DEC_H265_TRIGGER_INIT_SWDEC                                         0x7
+#define VE_DEC_MPEG_BWD_REF_CHROMA_ADDR                                        0x15c
+#define VE_DEC_MPEG_BWD_REF_LUMA_ADDR                                          0x158
+#define VE_DEC_MPEG_CRTMBADDR                                                  0x1c8
+#define VE_DEC_MPEG_CTRL                                                       0x114
+#define VE_DEC_MPEG_CTRL_IRQ_MASK                                              0x38
+#define VE_DEC_MPEG_CTRL_MC_CACHE_EN                                           0x80000000
+#define VE_DEC_MPEG_CTRL_MC_NO_WRITEBACK                                       0x80
+#define VE_DEC_MPEG_ERROR                                                      0x1c4
+#define VE_DEC_MPEG_FWD_REF_CHROMA_ADDR                                        0x154
+#define VE_DEC_MPEG_FWD_REF_LUMA_ADDR                                          0x150
+#define VE_DEC_MPEG_IQMINPUT                                                   0x180
+#define VE_DEC_MPEG_IQMINPUT_FLAG_INTRA                                        0x4000
+#define VE_DEC_MPEG_IQMINPUT_FLAG_NON_INTRA                                    0x0
+#define VE_DEC_MPEG_IQMINPUT_WEIGHT(i, v)                                      (VE_FIELD(i, 13, 8) | VE_FIELD(v, 7, 0))
+#define VE_DEC_MPEG_MBADDR                                                     0x110
+#define VE_DEC_MPEG_MP12HDR                                                    0x100
+#define VE_DEC_MPEG_MP12HDR_ALTERNATE_SCAN(a)                                  ((a) ? 0x4 : 0)
+#define VE_DEC_MPEG_MP12HDR_CONCEALMENT_MOTION_VECTORS(a)                      ((a) ? 0x20 : 0)
+#define VE_DEC_MPEG_MP12HDR_FRAME_PRED_FRAME_DCT(a)                            ((a) ? 0x40 : 0)
+#define VE_DEC_MPEG_MP12HDR_F_CODE(s, t, v)                                    (((unsigned long)(v) & 0xf) << (24 - 4 * (t) - 8 * (s)))
+#define VE_DEC_MPEG_MP12HDR_INTRA_DC_PRECISION(v)                              VE_FIELD(v, 11, 10)
+#define VE_DEC_MPEG_MP12HDR_INTRA_PICTURE_STRUCTURE(v)                         VE_FIELD(v, 9, 8)
+#define VE_DEC_MPEG_MP12HDR_INTRA_VLC_FORMAT(a)                                ((a) ? 0x8 : 0)
+#define VE_DEC_MPEG_MP12HDR_Q_SCALE_TYPE(a)                                    ((a) ? 0x10 : 0)
+#define VE_DEC_MPEG_MP12HDR_SLICE_TYPE(v)                                      VE_FIELD(v, 30, 28)
+#define VE_DEC_MPEG_MP12HDR_TOP_FIELD_FIRST(a)                                 ((a) ? 0x80 : 0)
+#define VE_DEC_MPEG_PICBOUNDSIZE                                               0x10c
+#define VE_DEC_MPEG_PICBOUNDSIZE_HEIGHT(v)                                     VE_FIELD(v, 11, 0)
+#define VE_DEC_MPEG_PICBOUNDSIZE_WIDTH(v)                                      VE_FIELD(v, 27, 16)
+#define VE_DEC_MPEG_PICCODEDSIZE                                               0x108
+#define VE_DEC_MPEG_PICCODEDSIZE_HEIGHT(a)                                     VE_FIELD(((a) + 15) / 16, 7, 0)
+#define VE_DEC_MPEG_PICCODEDSIZE_WIDTH(a)                                      VE_FIELD(((a) + 15) / 16, 15, 8)
+#define VE_DEC_MPEG_REC_CHROMA                                                 0x14c
+#define VE_DEC_MPEG_REC_LUMA                                                   0x148
+#define VE_DEC_MPEG_STATUS                                                     0x11c
+#define VE_DEC_MPEG_STATUS_CHECK_ERROR                                         0x6
+#define VE_DEC_MPEG_STATUS_CHECK_MASK                                          0x7
+#define VE_DEC_MPEG_STATUS_SUCCESS                                             0x1
+#define VE_DEC_MPEG_TRIGGER                                                    0x118
+#define VE_DEC_MPEG_TRIGGER_HW_MPEG_VLD                                        0xf
+#define VE_DEC_MPEG_TRIGGER_MB_BOUNDARY                                        0x80000000
+#define VE_DEC_MPEG_TRIGGER_MPEG2                                              0x2000000
+#define VE_DEC_MPEG_VLD_ADDR                                                   0x128
+#define VE_DEC_MPEG_VLD_ADDR_BASE(a)                                           (((a) & 0x0ffffff0) | ((a) >> 28))
+#define VE_DEC_MPEG_VLD_ADDR_FIRST_PIC_DATA                                    0x40000000
+#define VE_DEC_MPEG_VLD_ADDR_LAST_PIC_DATA                                     0x20000000
+#define VE_DEC_MPEG_VLD_ADDR_VALID_PIC_DATA                                    0x10000000
+#define VE_DEC_MPEG_VLD_END_ADDR                                               0x134
+#define VE_DEC_MPEG_VLD_LEN                                                    0x130
+#define VE_DEC_MPEG_VLD_OFFSET                                                 0x12c
 #define VE_H264_BASIC_BITS                                                     0x2dc
 #define VE_H264_CTRL                                                           0x220
 #define VE_H264_CTRL_DECODE_ERR_INT                                            0x2
@@ -191,6 +241,7 @@
 #define VE_MODE_DDR_MODE_BW_128                                                0x30000
 #define VE_MODE_DEC_H264                                                       0x1
 #define VE_MODE_DEC_H265                                                       0x4
+#define VE_MODE_DEC_MPEG                                                       0x0
 #define VE_MODE_DISABLED                                                       0x7
 #define VE_MODE_PIC_WIDTH_IS_4096                                              0x400000
 #define VE_MODE_PIC_WIDTH_MORE_2048                                            0x200000
